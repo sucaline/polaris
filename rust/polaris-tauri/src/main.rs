@@ -50,21 +50,23 @@ fn main() {
                     .min_inner_size(840.0, 620.0)
                     .decorations(false)
                     .shadow(true)
-                    // Keep the WebView2 process tree lean: small HTTP/disk and
-                    // media caches, no translate/print-preview subsystems, a
-                    // capped V8 heap, and one process instead of six. GPU
-                    // acceleration stays at Chromium's default: hardware
-                    // rasterization when a GPU/driver is available, automatic
-                    // software fallback otherwise. The first disables are
-                    // wry's own defaults, repeated because this replaces them
-                    // wholesale.
+                    // Keep the WebView2 process tree as lean as possible:
+                    // one process, software rasterization (a GPU process cost
+                    // 100-230 MB private in measurements), tiny caches, a
+                    // capped V8 heap, and no background networking, sync,
+                    // component updates, or crash reporting. The first
+                    // disables are wry's own defaults, repeated because this
+                    // replaces them wholesale.
                     // shortcut: single-process trades fault isolation for RAM;
                     // drop it if renderer crashes ever take the window down.
                     .additional_browser_args(
                         "--single-process \
-                         --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,PrintPreview \
-                         --disable-gpu-rasterization \
-                         --disk-cache-size=8388608 --media-cache-size=0 \
+                         --disable-gpu --disable-gpu-rasterization \
+                         --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,PrintPreview,MediaRouter,OptimizationHints,AutofillServerCommunication,CertificateTransparency,WebPayments \
+                         --disable-background-networking --disable-sync \
+                         --disable-component-update --disable-domain-reliability \
+                         --disable-crashpad --no-first-run --disable-default-apps \
+                         --disk-cache-size=1048576 --media-cache-size=0 \
                          --js-flags=--max-old-space-size=48",
                     )
                     .background_color(tauri::window::Color(10, 10, 10, 255));

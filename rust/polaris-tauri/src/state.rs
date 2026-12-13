@@ -16,8 +16,8 @@ const TICKET_TTL: Duration = Duration::from_secs(60);
 /// all of it would hold a second copy in memory. Browser immutable caching
 /// covers repeats across reloads, so this only needs the working set.
 /// shortcut: wholesale clear at budget instead of LRU, upgrade if reloads feel slow.
-const ASSET_CACHE_BUDGET: usize = 16 * 1024 * 1024;
-const ASSET_CACHE_MAX_FILE: usize = 4 * 1024 * 1024;
+const ASSET_CACHE_BUDGET: usize = 8 * 1024 * 1024;
+const ASSET_CACHE_MAX_FILE: usize = 2 * 1024 * 1024;
 
 /// A UI file read once from disk. The body is a shared `Bytes`: cloning it
 /// for a response only bumps a refcount instead of copying megabytes.
