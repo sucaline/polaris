@@ -52,16 +52,18 @@ fn main() {
                     .shadow(true)
                     // Keep the WebView2 process tree lean: small HTTP/disk and
                     // media caches, no translate/print-preview subsystems, a
-                    // capped V8 heap, software rasterization instead of a GPU
-                    // process (the single biggest RAM sink measured), and one
-                    // process instead of six. The first disables are wry's own
-                    // defaults, repeated because this replaces them wholesale.
+                    // capped V8 heap, and one process instead of six. GPU
+                    // acceleration stays at Chromium's default: hardware
+                    // rasterization when a GPU/driver is available, automatic
+                    // software fallback otherwise. The first disables are
+                    // wry's own defaults, repeated because this replaces them
+                    // wholesale.
                     // shortcut: single-process trades fault isolation for RAM;
                     // drop it if renderer crashes ever take the window down.
                     .additional_browser_args(
                         "--single-process \
                          --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,PrintPreview \
-                         --disable-gpu --disable-gpu-rasterization \
+                         --disable-gpu-rasterization \
                          --disk-cache-size=8388608 --media-cache-size=0 \
                          --js-flags=--max-old-space-size=48",
                     )

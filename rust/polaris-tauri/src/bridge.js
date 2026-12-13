@@ -445,5 +445,22 @@
     };
     setTimeout(reportScreen, 6000);
     setTimeout(reportScreen, 15000);
+    // Which rasterizer is actually serving WebGL: hardware (ANGLE/D3D) or a
+    // software fallback (SwiftShader). Dev-only diagnostic for the GPU flags.
+    try {
+      const canvas = document.createElement("canvas");
+      const gl = canvas.getContext("webgl2") || canvas.getContext("webgl");
+      if (gl) {
+        const ext = gl.getExtension("WEBGL_debug_renderer_info");
+        const renderer = ext
+          ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)
+          : gl.getParameter(gl.RENDERER);
+        console.log(`[gpu] ${renderer}`);
+      } else {
+        console.log("[gpu] no WebGL context");
+      }
+    } catch (error) {
+      console.log(`[gpu] probe failed: ${error && error.message ? error.message : error}`);
+    }
   }
 })();
