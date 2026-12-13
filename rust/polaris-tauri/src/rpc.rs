@@ -52,7 +52,7 @@ pub async fn serve_connection(socket: WebSocket, state: AppState) {
             "Ping" => {
                 let _ = tx.send(json!({ "_tag": "Pong" }));
             }
-            "Request" => handle_request(&state, &tx, &mut open_streams, value),
+            "Request" => handle_request(&state, &tx, &mut open_streams, value).await,
             "Interrupt" => {
                 if let Some(id) = value.get("requestId") {
                     open_streams.remove(&id.to_string());
@@ -68,7 +68,7 @@ pub async fn serve_connection(socket: WebSocket, state: AppState) {
     let _ = writer.await;
 }
 
-fn handle_request(
+async fn handle_request(
     state: &AppState,
     tx: &Outbox,
     open_streams: &mut HashMap<String, bool>,
@@ -152,38 +152,7 @@ fn handle_request(
             exit_success(tx, &id, json!({ "_tag": "unavailable", "reason": "missing" }))
         }
         "server.getUsageSummary" => {
-            let day = |key: &str| {
-                payload
-                    .get(key)
-                    .and_then(Value::as_str)
-                    .unwrap_or("1970-01-01")
-                    .to_string()
-            };
-            let time_zone = payload
-                .get("timeZone")
-                .and_then(Value::as_str)
-                .unwrap_or("UTC")
-                .to_string();
-            exit_success(
-                tx,
-                &id,
-                json!({
-                    "contractVersion": 1,
-                    "readAt": server::now_iso(),
-                    "timeZone": time_zone,
-                    "sinceDay": day("sinceDay"),
-                    "untilDay": day("untilDay"),
-                    "buckets": [],
-                    "sources": [],
-                    "pricing": {
-                        "status": "unavailable",
-                        "source": "none",
-                        "fetchedAt": null,
-                        "knownModels": 0,
-                    },
-                    "scanDurationMs": 0,
-                }),
-            )
+            exit_success(tx, &id, crate::usage_api::summary(&payload).await)
         }
         "subscribeServerLifecycle" => {
             let _ = tx.send(json!({

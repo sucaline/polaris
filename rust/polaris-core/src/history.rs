@@ -39,6 +39,8 @@ pub struct Entry {
     pub provider: ProviderKind,
     pub model: String,
     pub cwd: String,
+    /// Transcript session this response belongs to, when the CLI records one.
+    pub session: Option<String>,
     pub tokens: Tokens,
     /// What the CLI itself recorded, when it did.
     pub cost: Option<f64>,
@@ -101,7 +103,7 @@ pub fn parse_rates(json: &str) -> Rates {
     out
 }
 
-fn rate_for<'a>(rates: &'a Rates, model: &str) -> Option<&'a Rate> {
+pub fn rate_for<'a>(rates: &'a Rates, model: &str) -> Option<&'a Rate> {
     let m = model.trim().to_lowercase();
     // `claude-fable-5-1[1m]`: the table only knows the base name.
     let m = m.split('[').next().unwrap_or_default();
@@ -135,6 +137,7 @@ pub fn claude_line(line: &str) -> Option<Entry> {
         provider: ProviderKind::Claude,
         model: model.to_owned(),
         cwd: v["cwd"].as_str().unwrap_or_default().to_owned(),
+        session: v["sessionId"].as_str().map(str::to_owned),
         tokens,
         cost: v["costUSD"].as_f64(),
         fast: u.get("speed").and_then(Value::as_str) == Some("fast"),
@@ -147,6 +150,7 @@ pub fn claude_line(line: &str) -> Option<Entry> {
 pub struct Codex {
     model: String,
     cwd: String,
+    session: String,
     fast: bool,
     last: String,
     met: bool,
@@ -164,6 +168,7 @@ impl Codex {
             (Some("session_meta"), _) if !self.met => {
                 self.met = true;
                 self.cwd = p["cwd"].as_str().unwrap_or_default().to_owned();
+                self.session = p["id"].as_str().unwrap_or_default().to_owned();
                 if p["forked_from_id"].is_string() || p["source"]["subagent"]["thread_spawn"]["parent_thread_id"].is_string() {
                     self.fork_anchor = at_secs(&v["timestamp"]).map(|a| a.1);
                 }
@@ -201,7 +206,7 @@ impl Codex {
                 if tokens.total() == 0 {
                     return None;
                 }
-                return Some(Entry { at, provider: ProviderKind::Codex, model: self.model.clone(), cwd: self.cwd.clone(), tokens, cost: None, fast: self.fast, key: None });
+                return Some(Entry { at, provider: ProviderKind::Codex, model: self.model.clone(), cwd: self.cwd.clone(), session: (!self.session.is_empty()).then(|| self.session.clone()), tokens, cost: None, fast: self.fast, key: None });
             }
             _ => {}
         }
@@ -226,6 +231,7 @@ pub fn opencode_message(id: &str, cwd: &str, data: &str) -> Option<Entry> {
         provider: ProviderKind::OpenCode,
         model: model.to_owned(),
         cwd: v["path"]["cwd"].as_str().unwrap_or(cwd).to_owned(),
+        session: v["sessionID"].as_str().map(str::to_owned),
         tokens,
         // OpenCode writes zero for models it has no rate for: estimate those.
         cost: v["cost"].as_f64().filter(|c| *c > 0.0),

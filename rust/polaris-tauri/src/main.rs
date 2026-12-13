@@ -9,6 +9,7 @@
 mod rpc;
 mod server;
 mod state;
+mod usage_api;
 mod thread_projection;
 
 #[cfg(test)]
