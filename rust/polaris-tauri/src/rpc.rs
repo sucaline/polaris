@@ -19,6 +19,7 @@ use tokio::sync::mpsc;
 
 use crate::server;
 use crate::state::AppState;
+use crate::thread_projection;
 
 type Outbox = mpsc::UnboundedSender<Value>;
 
@@ -101,6 +102,35 @@ fn handle_request(
             let _ = tx.send(json!({ "_tag": "Chunk", "requestId": id, "values": values }));
             // Future project/thread changes will be pushed on this id.
             open_streams.insert(id.to_string(), true);
+        }
+        "orchestration.getThreadProjection" | "getThreadProjection" => {
+            match payload_thread_id(&payload) {
+                Some(thread_id) => match thread_projection::projection_for(state, &thread_id) {
+                    Some(projection) => exit_success(tx, &id, projection),
+                    None => exit_thread_not_found(tx, &id, &thread_id),
+                },
+                None => exit_die(tx, &id, "getThreadProjection: payload.threadId is required"),
+            }
+        }
+        "orchestration.subscribeThread" | "subscribeThread" => {
+            // Read-only slice: the snapshot is complete, so `afterSequence`
+            // resumes are answered with a fresh snapshot (the client replaces
+            // its thread state on snapshot items). No live events follow;
+            // dispatchCommand stays unported and the stream stays open.
+            match payload_thread_id(&payload) {
+                Some(thread_id) => match thread_projection::snapshot_item_for(state, &thread_id) {
+                    Some(snapshot) => {
+                        let _ = tx.send(json!({
+                            "_tag": "Chunk",
+                            "requestId": id,
+                            "values": [snapshot, { "kind": "synchronized" }],
+                        }));
+                        open_streams.insert(id.to_string(), true);
+                    }
+                    None => exit_thread_not_found(tx, &id, &thread_id),
+                },
+                None => exit_die(tx, &id, "subscribeThread: payload.threadId is required"),
+            }
         }
         "subscribeTerminalMetadata" => {
             let _ = tx.send(json!({
@@ -191,11 +221,43 @@ fn exit_die(tx: &Outbox, id: &Value, defect: &str) {
     let _ = tx.send(encode_exit_die(id, defect));
 }
 
+fn payload_thread_id(payload: &Value) -> Option<String> {
+    payload.get("threadId").and_then(Value::as_str).map(str::to_string)
+}
+
+/// Typed `OrchestrationV2GetThreadProjectionError` failure for unknown ids.
+fn exit_thread_not_found(tx: &Outbox, id: &Value, thread_id: &str) {
+    exit_fail(
+        tx,
+        id,
+        json!({
+            "_tag": "OrchestrationV2GetThreadProjectionError",
+            "threadId": thread_id,
+            "message": format!("Thread {thread_id} was not found."),
+        }),
+    );
+}
+
+fn exit_fail(tx: &Outbox, id: &Value, error: Value) {
+    let _ = tx.send(encode_exit_fail(id, error));
+}
+
 pub fn encode_exit_success(id: &Value, value: Value) -> Value {
     json!({
         "_tag": "Exit",
         "requestId": id,
         "exit": { "_tag": "Success", "value": value },
+    })
+}
+
+pub fn encode_exit_fail(id: &Value, error: Value) -> Value {
+    json!({
+        "_tag": "Exit",
+        "requestId": id,
+        "exit": {
+            "_tag": "Failure",
+            "cause": [{ "_tag": "Fail", "error": error }],
+        },
     })
 }
 

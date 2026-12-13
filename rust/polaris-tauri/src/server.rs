@@ -92,18 +92,27 @@ async fn log_request(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    let method = request.method().clone();
-    let path = request.uri().path().to_string();
-    let auth = match request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-    {
-        Some(value) => format!(" auth={}", value.split_whitespace().next().unwrap_or("?")),
-        None => String::new(),
+    // Build log strings only when actually logging: asset traffic is frequent.
+    let logged = cfg!(debug_assertions) && !request.uri().path().starts_with("/assets");
+    let (method, path, auth) = if logged {
+        let auth = match request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+        {
+            Some(value) => format!(" auth={}", value.split_whitespace().next().unwrap_or("?")),
+            None => String::new(),
+        };
+        (
+            request.method().to_string(),
+            request.uri().path().to_string(),
+            auth,
+        )
+    } else {
+        (String::new(), String::new(), String::new())
     };
     let response = next.run(request).await;
-    if cfg!(debug_assertions) && !path.starts_with("/assets") {
+    if logged {
         eprintln!("[http] {method} {path}{auth} -> {}", response.status());
     }
     response
@@ -329,7 +338,7 @@ fn orchestration_project(project: &polaris_core::model::Project) -> Value {
     })
 }
 
-fn provider_instance(provider: polaris_core::model::ProviderKind) -> &'static str {
+pub(crate) fn provider_instance(provider: polaris_core::model::ProviderKind) -> &'static str {
     use polaris_core::model::ProviderKind;
     match provider {
         ProviderKind::Claude => "claude",
@@ -338,7 +347,7 @@ fn provider_instance(provider: polaris_core::model::ProviderKind) -> &'static st
     }
 }
 
-fn runtime_mode(access: polaris_core::catalog::Access) -> &'static str {
+pub(crate) fn runtime_mode(access: polaris_core::catalog::Access) -> &'static str {
     use polaris_core::catalog::Access;
     match access {
         Access::Supervised => "approval-required",
@@ -454,7 +463,35 @@ async fn ws_upgrade(
 // UI assets
 // ---------------------------------------------------------------------------
 
-async fn static_files(State(state): State<AppState>, uri: Uri) -> Response {
+/// True when `If-None-Match` covers `etag` (exact, weak `W/`, list, or `*`).
+fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|value| {
+            value.split(',').any(|candidate| {
+                let candidate = candidate.trim();
+                candidate == "*"
+                    || candidate == etag
+                    || candidate.strip_prefix("W/") == Some(etag)
+            })
+        })
+}
+
+fn not_modified(etag: &str, cache: &str) -> Response {
+    (
+        StatusCode::NOT_MODIFIED,
+        [(header::ETAG, etag.to_string()), (header::CACHE_CONTROL, cache.to_string())],
+        "",
+    )
+        .into_response()
+}
+
+async fn static_files(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
     let requested = uri.path().trim_start_matches('/');
     let requested = if requested.is_empty() { "index.html" } else { requested };
 
@@ -473,31 +510,35 @@ async fn static_files(State(state): State<AppState>, uri: Uri) -> Response {
     }
 
     if requested == "index.html" {
-        return index_with_bridge(&state);
+        return index_with_bridge(&state, &headers);
     }
     if !is_safe_relative(requested) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if let Some((bytes, mime)) = state.cached_asset(requested) {
+    if let Some(asset) = state.cached_asset(requested) {
         // Vite output under assets/ is content-hashed: cache it forever.
         let cache: &'static str = if requested.starts_with("assets/") {
             "public, max-age=31536000, immutable"
         } else {
             "public, max-age=3600"
         };
+        if if_none_match_matches(&headers, &asset.etag) {
+            return not_modified(&asset.etag, cache);
+        }
         return (
             [
-                (header::CONTENT_TYPE, mime),
+                (header::CONTENT_TYPE, asset.mime),
                 (header::CACHE_CONTROL, cache.to_string()),
+                (header::ETAG, asset.etag),
             ],
-            bytes,
+            asset.body,
         )
             .into_response();
     }
 
     // Single-page app: unknown paths are routes, so hand back the shell.
     if !requested.contains('.') {
-        return index_with_bridge(&state);
+        return index_with_bridge(&state, &headers);
     }
     StatusCode::NOT_FOUND.into_response()
 }
@@ -511,23 +552,32 @@ fn is_safe_relative(path: &str) -> bool {
         && path.split('/').all(|part| part != ".." && part != ".")
 }
 
-fn index_with_bridge(state: &AppState) -> Response {
-    let html = state.0.index_html.get_or_init(|| {
+fn index_with_bridge(state: &AppState, headers: &HeaderMap) -> Response {
+    // Built once per session (the bridge embeds this session's token); the
+    // cached Bytes clones by refcount, and its ETag revalidates SPA routes.
+    let (html, etag) = state.0.index_html.get_or_init(|| {
         let raw = std::fs::read_to_string(state.0.ui_dir.join("index.html"))
             .unwrap_or_else(|_| "<!doctype html><title>Polaris</title>".to_string());
         let script = format!("<script>{}</script>", bridge_script(state));
-        match raw.find("<head>") {
+        let markup = match raw.find("<head>") {
             Some(at) => {
                 let at = at + "<head>".len();
                 format!("{}{}{}", &raw[..at], script, &raw[at..])
             }
             None => format!("{script}{raw}"),
-        }
+        };
+        let len = markup.len().to_string();
+        let etag = crate::state::strong_etag(&[&len, &markup]);
+        (axum::body::Bytes::from(markup), etag)
     });
+    if if_none_match_matches(headers, etag) {
+        return not_modified(etag, "no-store");
+    }
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()),
             (header::CACHE_CONTROL, "no-store".to_string()),
+            (header::ETAG, etag.clone()),
         ],
         html.clone(),
     )
@@ -595,4 +645,100 @@ async fn window_state(State(state): State<AppState>) -> Json<Value> {
         .and_then(|window| window.is_maximized().ok())
         .unwrap_or(false);
     Json(json!({ "maximized": maximized }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    fn test_state() -> (AppState, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "polaris-server-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let ui = dir.join("ui");
+        std::fs::create_dir_all(ui.join("assets")).unwrap();
+        std::fs::write(ui.join("index.html"), "<html><head></head><body>x</body></html>").unwrap();
+        std::fs::write(ui.join("assets/app-abc123.js"), b"console.log(1);").unwrap();
+        let store = polaris_core::store::Store::open(dir.join("rust-state.json")).unwrap();
+        (AppState::with_parts(1234, store, ui, serde_json::json!({})), dir)
+    }
+
+    fn if_none_match(value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::IF_NONE_MATCH, value.parse().unwrap());
+        headers
+    }
+
+    #[test]
+    fn if_none_match_covers_exact_weak_list_and_star() {
+        let etag = "\"abc123\"";
+        assert!(if_none_match_matches(&if_none_match(etag), etag));
+        assert!(if_none_match_matches(&if_none_match("W/\"abc123\""), etag));
+        assert!(if_none_match_matches(&if_none_match("\"nope\", \"abc123\""), etag));
+        assert!(if_none_match_matches(&if_none_match("*"), etag));
+        assert!(!if_none_match_matches(&if_none_match("\"other\""), etag));
+        assert!(!if_none_match_matches(&HeaderMap::new(), etag));
+    }
+
+    #[tokio::test]
+    async fn asset_and_index_revalidate_with_etag() {
+        let (state, dir) = test_state();
+        let app = router(state.clone());
+
+        let first = app
+            .clone()
+            .oneshot(Request::get("/assets/app-abc123.js").body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        let etag = first.headers()[header::ETAG].to_str().unwrap().to_string();
+        assert!(etag.starts_with('"'));
+
+        let fresh = app
+            .clone()
+            .oneshot(
+                Request::get("/assets/app-abc123.js")
+                    .header(header::IF_NONE_MATCH, &etag)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fresh.status(), StatusCode::NOT_MODIFIED);
+        let body = axum::body::to_bytes(fresh.into_body(), usize::MAX).await.unwrap();
+        assert!(body.is_empty());
+
+        let stale = app
+            .clone()
+            .oneshot(
+                Request::get("/assets/app-abc123.js")
+                    .header(header::IF_NONE_MATCH, "\"stale\"")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stale.status(), StatusCode::OK);
+
+        let index = app
+            .clone()
+            .oneshot(Request::get("/").body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let index_etag = index.headers()[header::ETAG].to_str().unwrap().to_string();
+        let index_fresh = app
+            .oneshot(
+                Request::get("/some/spa/route")
+                    .header(header::IF_NONE_MATCH, &index_etag)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(index_fresh.status(), StatusCode::NOT_MODIFIED);
+        std::fs::remove_dir_all(dir).ok();
+    }
 }

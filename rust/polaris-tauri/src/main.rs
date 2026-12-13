@@ -7,6 +7,7 @@
 mod rpc;
 mod server;
 mod state;
+mod thread_projection;
 
 #[cfg(test)]
 mod tests;
@@ -25,6 +26,9 @@ fn main() {
         state::ui_dir(),
         state::electron_client_settings(),
     );
+    // First-launch import runs off-thread: the window must not wait on a
+    // possibly locked Electron database being copied and read.
+    state::spawn_import(state.clone());
 
     tauri::Builder::default()
         .setup(move |app| {

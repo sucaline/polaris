@@ -454,16 +454,33 @@ fn with_copy<R>(source: &Path, f: impl FnOnce(&Connection) -> Result<R>) -> Resu
     crate::store::private_dir(&tmp)?;
     let result = (|| {
         let db = tmp.join("copy.sqlite");
-        std::fs::copy(source, &db)?;
+        copy_with_retry(source, &db)?;
         let mut wal = source.as_os_str().to_owned();
         wal.push("-wal");
         if Path::new(&wal).exists() {
-            std::fs::copy(&wal, tmp.join("copy.sqlite-wal"))?;
+            copy_with_retry(Path::new(&wal), &tmp.join("copy.sqlite-wal"))?;
         }
         f(&Connection::open(&db)?)
     })();
     let _ = std::fs::remove_dir_all(&tmp);
     result
+}
+
+/// Copy a database file the owning app may briefly hold locked (Windows
+/// denies the read while Electron writes): a few short retries, then error.
+fn copy_with_retry(source: &Path, dest: &Path) -> Result<u64> {
+    let mut last = None;
+    for attempt in 0..3 {
+        match std::fs::copy(source, dest) {
+            Ok(n) => return Ok(n),
+            Err(e) if attempt < 2 => {
+                last = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(last.unwrap().into())
 }
 
 fn rows<T>(db: &Connection, sql: &str, f: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>) -> Result<Vec<T>> {
