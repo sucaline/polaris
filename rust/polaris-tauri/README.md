@@ -65,7 +65,8 @@ handles as a failed call instead of a broken connection, and are logged as
 | Projects HTTP snapshot/create                                                | ported              |
 | Orchestration shell (HTTP snapshot and WS subscription)                      | ported              |
 | Server lifecycle `welcome` event                                             | ported              |
-| Terminal metadata, asset URLs, usage summary, T3 history scan                | minimal answers     |
+| Terminal metadata, asset URLs, T3 history scan                               | minimal answers     |
+| Usage summary (`server.getUsageSummary` from real transcripts)               | ported              |
 | Thread detail read (`getThreadProjection`, `subscribeThread` snapshot)       | ported (read-only)  |
 | Thread history paging, `dispatchCommand` (sending)                           | not ported          |
 | Preview automation (`previewAutomation.connect`)                             | not ported          |
