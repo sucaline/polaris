@@ -12,6 +12,13 @@ use polaris_core::store::Store;
 
 const TICKET_TTL: Duration = Duration::from_secs(60);
 
+/// RAM budget for retained UI files. The bundle is ~130 MB on disk; retaining
+/// all of it would hold a second copy in memory. Browser immutable caching
+/// covers repeats across reloads, so this only needs the working set.
+/// shortcut: wholesale clear at budget instead of LRU, upgrade if reloads feel slow.
+const ASSET_CACHE_BUDGET: usize = 16 * 1024 * 1024;
+const ASSET_CACHE_MAX_FILE: usize = 4 * 1024 * 1024;
+
 /// A UI file read once from disk. The body is a shared `Bytes`: cloning it
 /// for a response only bumps a refcount instead of copying megabytes.
 #[derive(Clone)]
@@ -38,7 +45,8 @@ pub struct Inner {
     pub tickets: Mutex<HashMap<String, Instant>>,
     pub ui_dir: PathBuf,
     /// File contents read once from the UI bundle (hash-named, never change).
-    pub assets: RwLock<HashMap<String, CachedAsset>>,
+    /// Bounded: total retained bytes never exceed `ASSET_CACHE_BUDGET`.
+    pub assets: RwLock<(HashMap<String, CachedAsset>, usize)>,
     /// The UI shell with the bridge script injected, plus its ETag.
     pub index_html: OnceLock<(Bytes, String)>,
     /// The Electron client's settings, read from its profile so the same UI
@@ -71,7 +79,7 @@ impl AppState {
             store: Mutex::new(store),
             tickets: Mutex::new(HashMap::new()),
             ui_dir,
-            assets: RwLock::new(HashMap::new()),
+            assets: RwLock::new((HashMap::new(), 0)),
             index_html: OnceLock::new(),
             client_settings,
             window: Mutex::new(None),
@@ -81,7 +89,7 @@ impl AppState {
     /// Reads a UI file once; hashed bundle files never change under the same
     /// name, so later requests are served from memory (a refcounted clone).
     pub fn cached_asset(&self, relative: &str) -> Option<CachedAsset> {
-        if let Some(asset) = self.0.assets.read().expect("assets").get(relative) {
+        if let Some(asset) = self.0.assets.read().expect("assets").0.get(relative) {
             return Some(asset.clone());
         }
         let path = self.0.ui_dir.join(relative);
@@ -101,11 +109,16 @@ impl AppState {
                 .to_string(),
             etag: strong_etag(&[relative, &len, &mtime_nanos]),
         };
-        self.0
-            .assets
-            .write()
-            .expect("assets")
-            .insert(relative.to_string(), asset.clone());
+        // Oversized files are served but not retained; see ASSET_CACHE_BUDGET.
+        if asset.body.len() <= ASSET_CACHE_MAX_FILE {
+            let mut cache = self.0.assets.write().expect("assets");
+            if cache.1 + asset.body.len() > ASSET_CACHE_BUDGET {
+                cache.0.clear();
+                cache.1 = 0;
+            }
+            cache.1 += asset.body.len();
+            cache.0.insert(relative.to_string(), asset.clone());
+        }
         Some(asset)
     }
 
@@ -272,6 +285,26 @@ mod tests {
         assert_eq!(first.etag, second.etag);
         assert!(first.etag.starts_with('"') && first.etag.ends_with('"'));
         assert!(state.cached_asset("assets/missing.js").is_none());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn oversized_asset_is_served_but_not_retained() {
+        let dir = std::env::temp_dir().join(format!("polaris-state-test-{}", uuid::Uuid::new_v4()));
+        let ui = dir.join("ui/assets");
+        std::fs::create_dir_all(&ui).unwrap();
+        std::fs::write(
+            ui.join("big-abc123.js"),
+            vec![0u8; ASSET_CACHE_MAX_FILE + 1],
+        )
+        .unwrap();
+        let state = test_state(dir.join("ui"));
+
+        assert!(state.cached_asset("assets/big-abc123.js").is_some());
+        let cache = state.0.assets.read().unwrap();
+        assert!(cache.0.is_empty(), "oversized file must not be retained");
+        assert_eq!(cache.1, 0);
+        drop(cache);
         std::fs::remove_dir_all(dir).ok();
     }
 }

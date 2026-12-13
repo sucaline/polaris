@@ -66,7 +66,8 @@ handles as a failed call instead of a broken connection, and are logged as
 | Orchestration shell (HTTP snapshot and WS subscription)                      | ported              |
 | Server lifecycle `welcome` event                                             | ported              |
 | Terminal metadata, asset URLs, usage summary, T3 history scan                | minimal answers     |
-| Thread detail/history, `dispatchCommand`, thread subscription                | not ported          |
+| Thread detail read (`getThreadProjection`, `subscribeThread` snapshot)       | ported (read-only)  |
+| Thread history paging, `dispatchCommand` (sending)                           | not ported          |
 | Preview automation (`previewAutomation.connect`)                             | not ported          |
 | Provider setup, pull requests, skills, schedules, remote/SSH                 | not ported          |
 
@@ -77,8 +78,8 @@ handles as a failed call instead of a broken connection, and are logged as
   the native frame for now; the web content itself is identical.
 - **Data.** Without an import source (or with an isolated home) the store is
   empty, so the UI shows a fresh workspace.
-- **Composer and thread view** need the thread-detail RPCs before they can run
-  a turn from the UI.
+- **Composer** needs `dispatchCommand` before a turn can be sent from the UI;
+  reading threads already works.
 
 ## Not a fork of the UI
 

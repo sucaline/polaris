@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! Polaris Tauri shell: a real Tauri window around the original Polaris web UI.
 //!
 //! The UI is served by an in-process Rust server on loopback (see [`server`]),
@@ -48,6 +50,21 @@ fn main() {
                     .min_inner_size(840.0, 620.0)
                     .decorations(false)
                     .shadow(true)
+                    // Keep the WebView2 process tree lean: small HTTP/disk and
+                    // media caches, no translate/print-preview subsystems, a
+                    // capped V8 heap, software rasterization instead of a GPU
+                    // process (the single biggest RAM sink measured), and one
+                    // process instead of six. The first disables are wry's own
+                    // defaults, repeated because this replaces them wholesale.
+                    // shortcut: single-process trades fault isolation for RAM;
+                    // drop it if renderer crashes ever take the window down.
+                    .additional_browser_args(
+                        "--single-process \
+                         --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,PrintPreview \
+                         --disable-gpu --disable-gpu-rasterization \
+                         --disk-cache-size=8388608 --media-cache-size=0 \
+                         --js-flags=--max-old-space-size=48",
+                    )
                     .background_color(tauri::window::Color(10, 10, 10, 255));
             // The Electron shell runs a hidden titlebar with overlaid traffic
             // lights on macOS. Tauri only supports that overlay there; on
